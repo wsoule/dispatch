@@ -15,6 +15,7 @@ tasks:
       - '^:build'
     inputs:
       - 'app/**/*'
+      - 'assets/**/*'
       - 'src/**/*'
       - 'app.json'
       - 'metro.config.js'

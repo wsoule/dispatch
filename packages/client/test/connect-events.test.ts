@@ -327,6 +327,27 @@ describe('connectEvents status', () => {
     dispose();
   });
 
+  // React Native defines `window` as its global object, with no
+  // `addEventListener` on it.
+  it('opens and closes where window cannot add listeners', () => {
+    const globals = globalThis as { window?: unknown };
+    const had = Object.getOwnPropertyDescriptor(globals, 'window');
+    Object.defineProperty(globals, 'window', {
+      value: {},
+      configurable: true,
+      writable: true,
+    });
+    try {
+      const { created, dispose } = harness();
+      expect(created.length).toBe(1);
+      dispose();
+      expect(created[0].closed).toBe(true);
+    } finally {
+      if (had === undefined) delete globals.window;
+      else Object.defineProperty(globals, 'window', had);
+    }
+  });
+
   it('ignores a replaced socket closing late', async () => {
     const { created, dispose } = harness();
     created[0].emitClose();

@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react';
+import { type ReactNode, useEffect, useState } from 'react';
 import {
   ActivityIndicator,
   Pressable,
@@ -7,7 +7,8 @@ import {
   View,
 } from 'react-native';
 
-import { statusText, useRemote } from './remote';
+import { type ConnectionView, connectionView } from './connection';
+import { useRemote } from './remote';
 import {
   font,
   radius,
@@ -161,25 +162,51 @@ export function Row({ children }: { children: ReactNode }) {
   return <View style={styles.row}>{children}</View>;
 }
 
-/** What to show while the link is not ready, or null once it is. */
+/** How long a first connection may take before the banner says so. Most
+ *  connect in well under this, and a banner that flashes for half a second on
+ *  every launch reads as something going wrong. */
+const CONNECTING_GRACE_MS = 1500;
+
+/** The link as src/connection.ts describes it for the Mac in use, or null
+ *  while it is ready. */
+export function useConnectionView(): ConnectionView | null {
+  const { status, settled, paired } = useRemote();
+  return connectionView(status, settled, paired?.daemonName ?? 'Your Mac');
+}
+
+/** What to show while the link is not ready, or null once it is: a card that
+ *  says what is going on in words, and keeps saying it through retries. */
 export function ConnectionNotice() {
-  const { status, retry } = useRemote();
+  const { retry } = useRemote();
+  const view = useConnectionView();
   const c = useColours();
-  if (status.kind === 'ready') return null;
-  const t = toneColours(c, status.kind === 'connecting' ? 'blue' : 'amber');
+  const firstConnect = view?.kind === 'connecting';
+  const [graceOver, setGraceOver] = useState(false);
+  useEffect(() => {
+    if (!firstConnect) return;
+    setGraceOver(false);
+    const timer = setTimeout(() => setGraceOver(true), CONNECTING_GRACE_MS);
+    return () => clearTimeout(timer);
+  }, [firstConnect]);
+  if (view === null || (firstConnect && !graceOver)) return null;
+  const t = toneColours(c, view.tone);
   return (
     <View
+      accessibilityRole="summary"
       style={[styles.notice, { backgroundColor: t.soft, borderColor: t.line }]}
     >
-      {status.kind === 'connecting' ? (
-        <ActivityIndicator color={t.ink} />
-      ) : null}
-      <Text style={[styles.body, { color: t.ink, flex: 1 }]}>
-        {statusText(status)}
-      </Text>
-      {status.kind === 'connecting' ? null : (
+      <View style={{ flex: 1, gap: 4 }}>
+        <View style={styles.noticeTitle}>
+          {view.busy ? <ActivityIndicator size="small" color={t.ink} /> : null}
+          <Text style={[styles.title, { color: t.ink, flexShrink: 1 }]}>
+            {view.title}
+          </Text>
+        </View>
+        <Text style={[styles.meta, { color: c.text2 }]}>{view.detail}</Text>
+      </View>
+      {view.canRetry && !view.busy ? (
         <Button label="Retry" onPress={retry} />
-      )}
+      ) : null}
     </View>
   );
 }
@@ -268,5 +295,6 @@ export const styles = StyleSheet.create({
     borderRadius: radius.xl,
     borderWidth: StyleSheet.hairlineWidth,
   },
+  noticeTitle: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   empty: { textAlign: 'center', marginTop: 48, marginHorizontal: 32 },
 });

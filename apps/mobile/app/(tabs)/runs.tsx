@@ -1,5 +1,4 @@
 import type { ApiClient, RunMeta } from '@dispatch/client';
-import * as Haptics from 'expo-haptics';
 import { router, useNavigation } from 'expo-router';
 import { useLayoutEffect, useState } from 'react';
 import {
@@ -11,6 +10,7 @@ import {
   View,
 } from 'react-native';
 
+import { buzz } from '../../src/haptics';
 import { useLive } from '../../src/live';
 import { useRemote } from '../../src/remote';
 import { byRecency, isLive, runStatus, stateText } from '../../src/runs';
@@ -102,16 +102,28 @@ export default function Runs() {
   useLayoutEffect(() => {
     navigation.setOptions({
       headerRight: () => (
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel="New task"
-          onPress={() => router.push('/task/new')}
-          style={{ paddingHorizontal: 16 }}
-        >
-          <Text style={{ color: c.accentInk, fontFamily: font.medium }}>
-            New
-          </Text>
-        </Pressable>
+        <View style={{ flexDirection: 'row' }}>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Task board"
+            onPress={() => router.push('/board')}
+            style={{ paddingHorizontal: 8 }}
+          >
+            <Text style={{ color: c.accentInk, fontFamily: font.medium }}>
+              Board
+            </Text>
+          </Pressable>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="New task"
+            onPress={() => router.push('/task/new')}
+            style={{ paddingHorizontal: 16 }}
+          >
+            <Text style={{ color: c.accentInk, fontFamily: font.medium }}>
+              New
+            </Text>
+          </Pressable>
+        </View>
       ),
     });
   }, [navigation, c.accentInk]);
@@ -123,10 +135,10 @@ export default function Runs() {
     setStarting(task.meta.id);
     try {
       const run = await client.createRun(task.meta.id);
-      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      buzz('success');
       router.push({ pathname: '/run/[id]', params: { id: run.id } });
     } catch (err) {
-      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
+      buzz('warning');
       Alert.alert(
         'Could not start it',
         err instanceof Error ? err.message : String(err)

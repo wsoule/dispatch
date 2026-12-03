@@ -2,8 +2,12 @@ import { Redirect, Stack, useSegments } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { ActivityIndicator, View } from 'react-native';
 
+// Defines the background check before iOS can ask for it (src/background.ts).
+import '../src/background';
 import { useAppFonts } from '../src/fonts';
+import { NotificationWatcher } from '../src/notifications';
 import { RemoteProvider, useRemote } from '../src/remote';
+import { SettingsProvider } from '../src/settings';
 import { font, useColours } from '../src/theme';
 
 function Gate() {
@@ -23,27 +27,31 @@ function Gate() {
   if (paired === null && segments[0] !== 'pair')
     return <Redirect href="/pair" />;
   return (
-    <Stack
-      screenOptions={{
-        contentStyle: { backgroundColor: c.bg },
-        headerStyle: { backgroundColor: c.bg },
-        headerShadowVisible: false,
-        headerTintColor: c.accentInk,
-        headerTitleStyle: { color: c.text, fontFamily: font.semibold },
-        headerBackButtonDisplayMode: 'minimal',
-      }}
-    >
-      <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
-      <Stack.Screen
-        name="pair"
-        options={{ title: 'Pair with your Mac', presentation: 'modal' }}
-      />
-      <Stack.Screen name="run/[id]" options={{ title: 'Run' }} />
-      <Stack.Screen
-        name="task/new"
-        options={{ title: 'New task', presentation: 'modal' }}
-      />
-    </Stack>
+    <>
+      {paired === null ? null : <NotificationWatcher />}
+      <Stack
+        screenOptions={{
+          contentStyle: { backgroundColor: c.bg },
+          headerStyle: { backgroundColor: c.bg },
+          headerShadowVisible: false,
+          headerTintColor: c.accentInk,
+          headerTitleStyle: { color: c.text, fontFamily: font.semibold },
+          headerBackButtonDisplayMode: 'minimal',
+        }}
+      >
+        <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
+        <Stack.Screen
+          name="pair"
+          options={{ title: 'Pair with your Mac', presentation: 'modal' }}
+        />
+        <Stack.Screen name="run/[id]" options={{ title: 'Run' }} />
+        <Stack.Screen name="board" options={{ title: 'Board' }} />
+        <Stack.Screen
+          name="task/new"
+          options={{ title: 'New task', presentation: 'modal' }}
+        />
+      </Stack>
+    </>
   );
 }
 
@@ -53,9 +61,11 @@ export default function RootLayout() {
   const fontsReady = useAppFonts();
   if (!fontsReady) return null;
   return (
-    <RemoteProvider>
-      <StatusBar style="auto" />
-      <Gate />
-    </RemoteProvider>
+    <SettingsProvider>
+      <RemoteProvider>
+        <StatusBar style="auto" />
+        <Gate />
+      </RemoteProvider>
+    </SettingsProvider>
   );
 }

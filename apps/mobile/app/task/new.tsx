@@ -1,4 +1,3 @@
-import * as Haptics from 'expo-haptics';
 import { router, useLocalSearchParams } from 'expo-router';
 import { useState } from 'react';
 import {
@@ -10,6 +9,7 @@ import {
   View,
 } from 'react-native';
 
+import { buzz } from '../../src/haptics';
 import { useRemote } from '../../src/remote';
 import { draftFromParams, taskFromText } from '../../src/tasks';
 import { font, radius, size, useColours } from '../../src/theme';
@@ -56,16 +56,14 @@ export default function NewTask() {
               `Saved as ${doc.meta.id}, but it did not start: ${err instanceof Error ? err.message : String(err)}`
             );
           });
-        void Haptics.notificationAsync(
-          Haptics.NotificationFeedbackType.Success
-        );
+        buzz('success');
         router.replace({ pathname: '/run/[id]', params: { id: run.id } });
         return;
       }
-      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      buzz('success');
       leave();
     } catch (err) {
-      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
+      buzz('warning');
       setError(err instanceof Error ? err.message : String(err));
     } finally {
       setBusy(null);
