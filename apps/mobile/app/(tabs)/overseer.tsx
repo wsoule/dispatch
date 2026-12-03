@@ -1,4 +1,4 @@
-import { buildOverseerThread, type OverseerThreadItem } from '@dispatch/client';
+import { buildOverseerThread } from '@dispatch/client';
 import * as Haptics from 'expo-haptics';
 import { useNavigation } from 'expo-router';
 import { useLayoutEffect, useMemo, useRef, useState } from 'react';
@@ -6,6 +6,8 @@ import {
   ActivityIndicator,
   FlatList,
   KeyboardAvoidingView,
+  type NativeScrollEvent,
+  type NativeSyntheticEvent,
   Pressable,
   StyleSheet,
   Text,
@@ -13,7 +15,14 @@ import {
   View,
 } from 'react-native';
 
-import type { OverseerCardRef } from '../../src/overseer';
+import { Markdown } from '../../src/markdownView';
+import {
+  foldTools,
+  type OverseerCardRef,
+  type OverseerRow,
+  toolName,
+  toolsSummary,
+} from '../../src/overseer';
 import { font, radius, size, toneColours, useColours } from '../../src/theme';
 import {
   Body,
@@ -30,8 +39,8 @@ import { useOverseer } from '../../src/useOverseer';
 // The Overseer on the phone: the daemon's current conversation, the same rows
 // the desktop chat shows (buildOverseerThread), and a box to type in. Its
 // proposed actions and the tool calls it parks on are native cards answered
-// here; replies stream in as the model writes them. Dictation is the
-// keyboard's own microphone.
+// here; replies stream in as the model writes them, and the tools it ran fold
+// behind one line. Dictation is the keyboard's own microphone.
 
 const OUTCOME_TONE = {
   applied: 'green',
@@ -41,14 +50,70 @@ const OUTCOME_TONE = {
   failed: 'red',
 } as const;
 
+/** The tool calls between two things the Overseer said: one line, and the
+ *  calls themselves once tapped. */
+function Tools({
+  row,
+  open,
+  onToggle,
+}: {
+  row: Extract<OverseerRow, { kind: 'tools' }>;
+  open: boolean;
+  onToggle: () => void;
+}) {
+  const c = useColours();
+  // A receipt with no calls beside it has nothing to open.
+  const openable = row.calls.length > 0;
+  return (
+    <View style={s.tools}>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityState={{ expanded: open }}
+        disabled={!openable}
+        onPress={onToggle}
+        hitSlop={8}
+        style={[s.toolsHead, { backgroundColor: c.surface2 }]}
+      >
+        <Text numberOfLines={1} style={[s.toolsText, { color: c.text3 }]}>
+          {toolsSummary(row)}
+        </Text>
+        {openable ? (
+          <Text style={[s.toolsText, { color: c.text3 }]}>
+            {open ? '▾' : '▸'}
+          </Text>
+        ) : null}
+      </Pressable>
+      {open
+        ? row.calls.map((call) => (
+            <Text
+              key={call.key}
+              numberOfLines={4}
+              style={[
+                s.tool,
+                { color: call.state === 'failed' ? c.red : c.text3 },
+              ]}
+            >
+              › {toolName(call.tool)}
+              {call.text === '' ? '' : ` ${call.text}`}
+            </Text>
+          ))
+        : null}
+    </View>
+  );
+}
+
 function Line({
   item,
   deciding,
   decide,
+  open,
+  onToggle,
 }: {
-  item: OverseerThreadItem;
+  item: OverseerRow;
   deciding: string | null;
   decide: (card: OverseerCardRef, yes: boolean) => void;
+  open: boolean;
+  onToggle: () => void;
 }) {
   const c = useColours();
   switch (item.kind) {
@@ -58,26 +123,14 @@ function Line({
           <Text style={[s.text, { color: c.text }]}>{item.text}</Text>
         </View>
       ) : (
-        <Text style={[s.text, s.say, { color: c.text }]}>{item.text}</Text>
+        <Markdown text={item.text} color={c.text} />
       );
     case 'live':
-      return (
-        <Text style={[s.text, s.say, { color: c.text }]}>{item.text}</Text>
-      );
+      return <Markdown text={item.text} color={c.text} />;
     case 'narration':
-      return (
-        <Text style={[s.text, s.say, { color: c.text2 }]}>{item.text}</Text>
-      );
-    case 'tool':
-      return (
-        <Text
-          numberOfLines={2}
-          style={[s.tool, { color: item.state === 'failed' ? c.red : c.text3 }]}
-        >
-          › {item.tool}
-          {item.text === '' ? '' : ` ${item.text}`}
-        </Text>
-      );
+      return <Markdown text={item.text} color={c.text2} />;
+    case 'tools':
+      return <Tools row={item} open={open} onToggle={onToggle} />;
     case 'outcome': {
       const t = toneColours(c, OUTCOME_TONE[item.outcome]);
       return (
@@ -180,10 +233,17 @@ export default function Overseer() {
   const [text, setText] = useState('');
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const list = useRef<FlatList<OverseerThreadItem>>(null);
+  const list = useRef<FlatList<OverseerRow>>(null);
+  // Follow the newest line only while the reader is at it: not once they
+  // scroll back, nor when opening tool calls grows the list under them.
+  const following = useRef(true);
+  // Whether the scroll under way is the reader's. The list's own scroll to the
+  // end can finish short of it, while long replies are still being laid out.
+  const dragged = useRef(false);
+  const [opened, setOpened] = useState<ReadonlySet<string>>(new Set());
 
   const rows = useMemo(
-    () => buildOverseerThread(view.record, view.live),
+    () => foldTools(buildOverseerThread(view.record, view.live)),
     [view.record, view.live]
   );
   const running = view.record?.state === 'running';
@@ -205,6 +265,23 @@ export default function Overseer() {
     });
   }, [navigation, view.record, view.startOver, c.accentInk]);
 
+  const toggle = (key: string) => {
+    following.current = false;
+    setOpened((was) => {
+      const next = new Set(was);
+      if (!next.delete(key)) next.add(key);
+      return next;
+    });
+  };
+
+  const onScrolled = ({
+    nativeEvent: { contentOffset, contentSize, layoutMeasurement },
+  }: NativeSyntheticEvent<NativeScrollEvent>) => {
+    if (!dragged.current) return;
+    following.current =
+      contentOffset.y + layoutMeasurement.height > contentSize.height - 60;
+  };
+
   const fail = (err: unknown) => {
     void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
     setError(err instanceof Error ? err.message : String(err));
@@ -214,6 +291,8 @@ export default function Overseer() {
     const line = text.trim();
     if (line === '') return;
     setSending(true);
+    dragged.current = false;
+    following.current = true;
     setError(null);
     try {
       await view.send(line);
@@ -251,7 +330,13 @@ export default function Overseer() {
         ListHeaderComponent={<ConnectionNotice />}
         renderItem={({ item }) => (
           <View style={s.row}>
-            <Line item={item} deciding={view.deciding} decide={decide} />
+            <Line
+              item={item}
+              deciding={view.deciding}
+              decide={decide}
+              open={opened.has(item.key)}
+              onToggle={() => toggle(item.key)}
+            />
           </View>
         )}
         ListEmptyComponent={
@@ -264,9 +349,19 @@ export default function Overseer() {
             <ActivityIndicator style={{ marginTop: 48 }} />
           )
         }
-        onContentSizeChange={() =>
-          list.current?.scrollToEnd({ animated: true })
-        }
+        extraData={opened}
+        onScrollBeginDrag={() => {
+          dragged.current = true;
+          following.current = false;
+        }}
+        onScrollEndDrag={onScrolled}
+        onMomentumScrollEnd={(event) => {
+          onScrolled(event);
+          dragged.current = false;
+        }}
+        onContentSizeChange={() => {
+          if (following.current) list.current?.scrollToEnd({ animated: true });
+        }}
         keyboardDismissMode="interactive"
         contentContainerStyle={{ paddingBottom: 12 }}
       />
@@ -325,7 +420,6 @@ export default function Overseer() {
 const s = StyleSheet.create({
   row: { marginTop: 10 },
   text: { fontFamily: font.regular, fontSize: size.body, lineHeight: 22 },
-  say: { marginHorizontal: 16 },
   bubble: {
     alignSelf: 'flex-end',
     maxWidth: '82%',
@@ -338,7 +432,24 @@ const s = StyleSheet.create({
   tool: {
     fontFamily: font.mono,
     fontSize: size.mono,
-    marginHorizontal: 16,
+    lineHeight: 17,
+    marginLeft: 10,
+  },
+  tools: { marginHorizontal: 16, gap: 8 },
+  toolsHead: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    alignSelf: 'flex-start',
+    gap: 8,
+    borderRadius: radius.lg,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    maxWidth: '100%',
+  },
+  toolsText: {
+    fontFamily: font.medium,
+    fontSize: size.small,
+    flexShrink: 1,
   },
   meta: {
     fontFamily: font.regular,

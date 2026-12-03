@@ -102,16 +102,28 @@ export default function Runs() {
   useLayoutEffect(() => {
     navigation.setOptions({
       headerRight: () => (
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel="New task"
-          onPress={() => router.push('/task/new')}
-          style={{ paddingHorizontal: 16 }}
-        >
-          <Text style={{ color: c.accentInk, fontFamily: font.medium }}>
-            New
-          </Text>
-        </Pressable>
+        <View style={{ flexDirection: 'row' }}>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Task board"
+            onPress={() => router.push('/board')}
+            style={{ paddingHorizontal: 8 }}
+          >
+            <Text style={{ color: c.accentInk, fontFamily: font.medium }}>
+              Board
+            </Text>
+          </Pressable>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="New task"
+            onPress={() => router.push('/task/new')}
+            style={{ paddingHorizontal: 16 }}
+          >
+            <Text style={{ color: c.accentInk, fontFamily: font.medium }}>
+              New
+            </Text>
+          </Pressable>
+        </View>
       ),
     });
   }, [navigation, c.accentInk]);

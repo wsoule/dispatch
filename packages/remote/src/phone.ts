@@ -3,6 +3,7 @@ import type { DaemonFrame, PhoneFrame } from './frames.js';
 import { decodeFrame, encodeFrame } from './frames.js';
 import type { KeyPair, RandomBytes, Welcome } from './handshake.js';
 import { defaultRandom, PhoneHandshake, SessionCipher } from './handshake.js';
+import { responseBody } from './response.js';
 import {
   binaryOf,
   CLOSE,
@@ -80,9 +81,6 @@ interface Session {
   cipher: SessionCipher | null;
   handshake: PhoneHandshake;
 }
-
-/** Statuses that a fresh body can never be given to `new Response`. */
-const NULL_BODY_STATUSES = new Set([101, 204, 205, 304]);
 
 export class RemoteConnection {
   private status: RemoteStatus = { kind: 'stopped' };
@@ -335,13 +333,10 @@ export class RemoteConnection {
         this.pending.delete(frame.id);
         clearTimeout(pending.timer);
         pending.resolve(
-          new Response(
-            NULL_BODY_STATUSES.has(frame.status) ? null : copy(body),
-            {
-              status: frame.status,
-              headers: frame.headers,
-            }
-          )
+          new Response(responseBody(frame.status, frame.headers, body), {
+            status: frame.status,
+            headers: frame.headers,
+          })
         );
         return;
       }

@@ -1,11 +1,18 @@
-import type { Message, OverseerRecord } from '@dispatch/client';
+import type {
+  Message,
+  OverseerRecord,
+  OverseerThreadItem,
+} from '@dispatch/client';
 import { describe, expect, test } from 'bun:test';
 
 import {
   actionReply,
   committedSegments,
+  foldTools,
   gateForCard,
   toolCallReply,
+  toolName,
+  toolsSummary,
 } from '../src/overseer';
 
 function gate(data: object): Message {
@@ -74,5 +81,78 @@ describe('answering the Overseer from the phone', () => {
     } as unknown as OverseerRecord;
     expect([...committedSegments(record)]).toEqual(['s-1']);
     expect(committedSegments(undefined).size).toBe(0);
+  });
+});
+
+describe("the Overseer's tool calls", () => {
+  const tool = (
+    key: string,
+    state: 'running' | 'done' | 'failed' = 'done',
+    name = 'Bash'
+  ): OverseerThreadItem => ({
+    kind: 'tool',
+    key,
+    tool: name,
+    text: 'ls',
+    at: '',
+    state,
+  });
+  const outcome = (
+    key: string,
+    result: 'allowed' | 'denied' | 'applied'
+  ): OverseerThreadItem => ({
+    kind: 'outcome',
+    key,
+    outcome: result,
+    text: 'Bash ls',
+    at: '',
+  });
+  const says: OverseerThreadItem = {
+    kind: 'narration',
+    key: 'n',
+    text: 'Looking.',
+    at: '',
+  };
+
+  test('fold behind one row, with the calls the human allowed', () => {
+    const rows = foldTools([
+      tool('a'),
+      outcome('b', 'allowed'),
+      tool('c', 'failed'),
+      tool('hidden', 'done', 'ToolSearch'),
+      tool('d'),
+      says,
+      tool('e'),
+    ]);
+    expect(rows.map((r) => [r.kind, r.key])).toEqual([
+      ['tools', 'a'],
+      ['narration', 'n'],
+      ['tools', 'e'],
+    ]);
+    const [first] = rows;
+    if (first?.kind !== 'tools') throw new Error('not folded');
+    expect(first.calls.map((call) => call.key)).toEqual(['a', 'c', 'd']);
+    expect(toolsSummary(first)).toBe(
+      '3 tool calls · 1 allowed by you · 1 failed'
+    );
+  });
+
+  test('never fold a denial or an applied action', () => {
+    expect(
+      foldTools([outcome('x', 'denied'), outcome('y', 'applied')]).map(
+        (r) => r.kind
+      )
+    ).toEqual(['outcome', 'outcome']);
+  });
+
+  test('say what is running now', () => {
+    const [row] = foldTools([
+      tool('a'),
+      tool('b', 'running', 'mcp__claude_ai_Linear__list_issues'),
+    ]);
+    if (row?.kind !== 'tools') throw new Error('not folded');
+    expect(toolsSummary(row)).toBe('Running Linear: list issues…');
+    expect(toolName('mcp__dispatch__task_get')).toBe('dispatch: task get');
+    expect(toolName('Bash')).toBe('Bash');
   });
 });
