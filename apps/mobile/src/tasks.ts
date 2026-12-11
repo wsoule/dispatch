@@ -1,5 +1,7 @@
 import type { ApiClient } from '@dispatch/client';
 
+import type { Tone } from './theme';
+
 type CreateInput = Parameters<ApiClient['createTask']>[0];
 
 // Starting work from the phone: what a typed note becomes as a task, and what
@@ -68,4 +70,99 @@ export function draftFromParams(
     (part, i, all) => part !== '' && all.indexOf(part) === i
   );
   return parts.join('\n\n').slice(0, LINK_TEXT_MAX);
+}
+
+// Browsing the board from the phone: which tasks a view shows, in what
+// order, and how a status reads as a chip.
+
+type TaskItem = Awaited<ReturnType<ApiClient['fetchTaskList']>>[number];
+
+/** The phone's three views of the board: what is still moving, what is
+ *  done (landed or dropped), and everything. */
+export type TaskView = 'open' | 'done' | 'all';
+
+/** The pipeline's order, so a list reads like the board left to right. */
+const STATUS_ORDER = [
+  'review',
+  'working',
+  'landing',
+  'ready',
+  'draft',
+  'landed',
+  'dropped',
+];
+
+const DONE: ReadonlySet<string> = new Set(['landed', 'dropped']);
+
+/**
+ * The tasks a view shows, matching every word of `query` against the title,
+ * id and labels, ordered by where each stands (waiting on review first, then
+ * live work, then the queue) and the newest first within a status. Projects
+ * and milestones are containers, not work, so they never show.
+ */
+export function visibleTasks(
+  items: readonly TaskItem[],
+  view: TaskView,
+  query: string
+): TaskItem[] {
+  const words = query
+    .toLowerCase()
+    .split(/\s+/)
+    .filter((w) => w !== '');
+  const rank = (status: string) => {
+    const i = STATUS_ORDER.indexOf(status);
+    return i === -1 ? STATUS_ORDER.length : i;
+  };
+  return items
+    .filter(({ meta }) => {
+      if (meta.kind !== 'task') return false;
+      const done = DONE.has(meta.status);
+      if (view === 'open' && done) return false;
+      if (view === 'done' && !done) return false;
+      const hay =
+        `${meta.title} ${meta.id} ${meta.labels.join(' ')}`.toLowerCase();
+      return words.every((w) => hay.includes(w));
+    })
+    .sort((a, b) => {
+      const byStatus = rank(a.meta.status) - rank(b.meta.status);
+      return byStatus !== 0
+        ? byStatus
+        : b.meta.updated.localeCompare(a.meta.updated);
+    });
+}
+
+/** A task status as a chip, in the desktop board's colours. A status the
+ *  project made up itself reads as written, in gray. */
+export function taskStatus(status: string): { label: string; tone: Tone } {
+  switch (status) {
+    case 'draft':
+      return { label: 'Draft', tone: 'gray' };
+    case 'ready':
+      return { label: 'Ready', tone: 'accent' };
+    case 'working':
+      return { label: 'Working', tone: 'blue' };
+    case 'review':
+      return { label: 'Review', tone: 'green' };
+    case 'landing':
+      return { label: 'Landing', tone: 'blue' };
+    case 'landed':
+      return { label: 'Landed', tone: 'gray' };
+    case 'dropped':
+      return { label: 'Dropped', tone: 'gray' };
+    default:
+      return {
+        label: status.charAt(0).toUpperCase() + status.slice(1),
+        tone: 'gray',
+      };
+  }
+}
+
+/** Who wrote a comment, from its serialized actor: a person's handle, or
+ *  "Agent <name>" so an agent never reads as a person. */
+export function authorName(author: string): string {
+  if (author.startsWith('human:')) return author.slice('human:'.length);
+  if (author.startsWith('agent:')) return `Agent ${author.slice(6)}`;
+  if (author === 'human') return 'You';
+  if (author === 'agent') return 'An agent';
+  return author;
 }

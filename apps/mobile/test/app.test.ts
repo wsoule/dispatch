@@ -7,6 +7,7 @@ import {
   awaitsReview,
   byRecency,
   isLive,
+  runActions,
   runStatus,
   stateText,
 } from '../src/runs';
@@ -118,5 +119,55 @@ describe('runs', () => {
       'old',
     ]);
     expect(isLive(live)).toBe(true);
+  });
+});
+
+describe('run actions', () => {
+  const ids = (r: RunMeta) => runActions(r).map((a) => a.id);
+
+  test('a live run can be stopped or cancelled, and only cancelled once stopping', () => {
+    expect(ids(run({ state: 'running' }))).toEqual(['stop', 'cancel']);
+    const stopping = run({
+      state: 'running',
+      stopRequestedAt: '2026-11-06T10:05:00.000Z',
+    });
+    expect(ids(stopping)).toEqual(['cancel']);
+    expect(stateText(stopping)).toBe('Stopping…');
+    expect(runStatus(stopping).label).toBe('Stopping');
+  });
+
+  test('a run waiting on review can be merged, opened as a PR, sent back or discarded', () => {
+    expect(ids(run({}))).toEqual([
+      'merge',
+      'pr',
+      'send-back',
+      'discard',
+      'archive',
+    ]);
+  });
+
+  test('a run that is over can only be archived, and an archived one brought back', () => {
+    expect(ids(run({ state: 'failed' }))).toEqual(['archive']);
+    expect(
+      ids(
+        run({ reviewedAt: '2026-11-06T11:00:00.000Z', reviewAction: 'merge' })
+      )
+    ).toEqual(['archive']);
+    expect(
+      ids(run({ state: 'cancelled', archivedAt: '2026-11-07T00:00:00.000Z' }))
+    ).toEqual(['unarchive']);
+  });
+
+  test('asks before anything that cannot be undone', () => {
+    for (const action of runActions(run({}))) {
+      if (
+        action.tone === 'danger' ||
+        action.id === 'merge' ||
+        action.id === 'pr'
+      )
+        expect(action.confirm).not.toBeNull();
+    }
+    const archive = runActions(run({ state: 'failed' }))[0];
+    expect(archive?.confirm).toBeNull();
   });
 });
