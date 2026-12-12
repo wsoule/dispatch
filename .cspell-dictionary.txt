@@ -875,3 +875,16 @@ scroller
 chacha
 Diffie
 Pressable
+Podfile
+appiconset
+cocoapods
+devicectl
+devmode
+iphoneos
+noout
+pbxproj
+showdestinations
+udid
+xcassets
+xcodeproj
+xcworkspace

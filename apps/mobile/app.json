@@ -5,6 +5,7 @@
     "version": "0.1.0",
     "scheme": "dispatch-remote",
     "orientation": "portrait",
+    "icon": "./assets/icon.png",
     "platforms": ["ios"],
     "userInterfaceStyle": "automatic",
     "ios": {
