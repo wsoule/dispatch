@@ -4,11 +4,11 @@ import type {
   NormalizedEntry,
   RunDetailView,
 } from '@dispatch/client';
-import * as Haptics from 'expo-haptics';
 import { Stack, useLocalSearchParams } from 'expo-router';
 import { useState } from 'react';
 import { Alert, RefreshControl, ScrollView } from 'react-native';
 
+import { buzz } from '../../src/haptics';
 import { useLive } from '../../src/live';
 import { useRemote } from '../../src/remote';
 import { awaitsReview, isLive, runStatus, stateText } from '../../src/runs';
@@ -80,7 +80,7 @@ export default function RunScreen() {
     setError(null);
     try {
       await what(client);
-      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      buzz('success');
       await live.refresh();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));

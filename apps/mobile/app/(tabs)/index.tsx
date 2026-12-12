@@ -1,10 +1,10 @@
 import type { ApiClient, Message, ReplyInput } from '@dispatch/client';
-import * as Haptics from 'expo-haptics';
 import { router } from 'expo-router';
 import { useState } from 'react';
 import { FlatList, RefreshControl, TextInput } from 'react-native';
 
 import { decisionCard } from '../../src/decisions';
+import { buzz } from '../../src/haptics';
 import { useLive } from '../../src/live';
 import { useRemote } from '../../src/remote';
 import { radius, useColours } from '../../src/theme';
@@ -46,9 +46,9 @@ function Decision({
     setError(null);
     try {
       await answer(message.id, reply);
-      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      buzz('success');
     } catch (err) {
-      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
+      buzz('warning');
       setError(err instanceof Error ? err.message : String(err));
       setBusy(false);
     }
