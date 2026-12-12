@@ -4,14 +4,19 @@ import type {
   NormalizedEntry,
   RunDetailView,
 } from '@dispatch/client';
-import * as Haptics from 'expo-haptics';
-import { Stack, useLocalSearchParams } from 'expo-router';
+import { router, Stack, useLocalSearchParams } from 'expo-router';
 import { useState } from 'react';
 import { Alert, RefreshControl, ScrollView } from 'react-native';
 
+import { buzz } from '../../src/haptics';
 import { useLive } from '../../src/live';
 import { useRemote } from '../../src/remote';
-import { awaitsReview, isLive, runStatus, stateText } from '../../src/runs';
+import {
+  type RunAction,
+  runActions,
+  runStatus,
+  stateText,
+} from '../../src/runs';
 import {
   Body,
   Button,
@@ -24,7 +29,8 @@ import {
 } from '../../src/ui';
 
 // One run: where it stands, its log as it happens, and the actions a phone
-// can take on it: cancel while live, merge or discard once finished.
+// can take on it (src/runs.ts runActions): stop or cancel while live; merge,
+// open a PR, send back with a note or discard once finished; archive after.
 
 const LOG_LINES = 80;
 const DIFF_CHARS = 20_000;
@@ -80,7 +86,7 @@ export default function RunScreen() {
     setError(null);
     try {
       await what(client);
-      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      buzz('success');
       await live.refresh();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -89,11 +95,67 @@ export default function RunScreen() {
     }
   };
 
-  const confirm = (title: string, verb: string, run: () => void) =>
-    Alert.alert(title, undefined, [
+  /** What each action sends to the daemon. */
+  const perform = (action: RunAction, runId: string, note = '') => {
+    switch (action.id) {
+      case 'stop':
+        return act((c) => c.stopRun(runId));
+      case 'cancel':
+        return act((c) => c.cancelRun(runId));
+      case 'merge':
+        return act((c) => c.enqueueMergeQueue(runId));
+      case 'pr':
+        return act((c) => c.reviewRun(runId, 'pr'));
+      case 'send-back':
+        // The agent resumes in a follow-up run; show that one from here on.
+        return act(async (c) => {
+          const next = await c.sendBackRun(runId, note);
+          if (next.id !== runId)
+            router.replace({ pathname: '/run/[id]', params: { id: next.id } });
+        });
+      case 'discard':
+        return act((c) => c.reviewRun(runId, 'discard'));
+      case 'archive':
+        return act((c) => c.setRunArchived(runId, true));
+      case 'unarchive':
+        return act((c) => c.setRunArchived(runId, false));
+    }
+  };
+
+  // Sending back asks for the note the agent resumes with; the rest either
+  // happen at once (undoable) or after a yes.
+  const press = (action: RunAction, runId: string) => {
+    if (action.id === 'send-back') {
+      Alert.prompt(
+        'Send back to the agent',
+        'It picks up on the same branch with your note.',
+        [
+          { text: 'Not now', style: 'cancel' },
+          {
+            text: 'Send back',
+            onPress: (note?: string) => {
+              const text = note?.trim() ?? '';
+              if (text !== '') void perform(action, runId, text);
+            },
+          },
+        ],
+        'plain-text'
+      );
+      return;
+    }
+    if (action.confirm === null) {
+      void perform(action, runId);
+      return;
+    }
+    Alert.alert(action.confirm, undefined, [
       { text: 'Not now', style: 'cancel' },
-      { text: verb, style: 'destructive', onPress: run },
+      {
+        text: action.label,
+        style: action.tone === 'danger' ? 'destructive' : 'default',
+        onPress: () => void perform(action, runId),
+      },
     ]);
+  };
 
   const meta = live.data?.detail.meta;
   const log = (live.data?.detail.entries ?? [])
@@ -130,49 +192,19 @@ export default function RunScreen() {
             {meta.error === undefined ? null : <Body>{meta.error}</Body>}
             {meta.prUrl === undefined ? null : <Body muted>{meta.prUrl}</Body>}
             {error === null ? null : <Body>{error}</Body>}
+            {meta.reviewFailure === undefined ? null : (
+              <Body>{`Last ${meta.reviewFailure.action} failed: ${meta.reviewFailure.reason}`}</Body>
+            )}
             <Row>
-              {isLive(meta) ? (
+              {runActions(meta).map((action) => (
                 <Button
-                  label="Cancel run"
-                  tone="danger"
+                  key={action.id}
+                  label={action.label}
+                  tone={action.tone}
                   disabled={busy}
-                  onPress={() =>
-                    confirm(
-                      'Cancel this run?',
-                      'Cancel run',
-                      () => void act((c) => c.cancelRun(meta.id))
-                    )
-                  }
+                  onPress={() => press(action, meta.id)}
                 />
-              ) : null}
-              {awaitsReview(meta) ? (
-                <>
-                  <Button
-                    label="Merge"
-                    tone="primary"
-                    disabled={busy}
-                    onPress={() =>
-                      confirm(
-                        'Queue this run to merge?',
-                        'Merge',
-                        () => void act((c) => c.enqueueMergeQueue(meta.id))
-                      )
-                    }
-                  />
-                  <Button
-                    label="Discard"
-                    tone="danger"
-                    disabled={busy}
-                    onPress={() =>
-                      confirm(
-                        'Discard this run’s work?',
-                        'Discard',
-                        () => void act((c) => c.reviewRun(meta.id, 'discard'))
-                      )
-                    }
-                  />
-                </>
-              ) : null}
+              ))}
             </Row>
           </Card>
           {diff === null ? null : (

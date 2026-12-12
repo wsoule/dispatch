@@ -1,10 +1,10 @@
 import { type PairingOffer, toBase64Url } from '@dispatch/remote';
 import { CameraView, useCameraPermissions } from 'expo-camera';
-import * as Haptics from 'expo-haptics';
 import { router, useLocalSearchParams } from 'expo-router';
 import { useEffect, useRef, useState } from 'react';
 import { ScrollView, StyleSheet, TextInput, View } from 'react-native';
 
+import { buzz } from '../src/haptics';
 import { offerKind } from '../src/macs';
 import { readPairingText, urlFromParams } from '../src/pairing';
 import { useRemote } from '../src/remote';
@@ -53,7 +53,7 @@ export default function PairScreen() {
         offer,
         deviceName.trim() === '' ? 'iPhone' : deviceName.trim()
       );
-      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      buzz('success');
       router.replace('/');
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -103,7 +103,7 @@ export default function PairScreen() {
           ) : macs.length === 0 ? null : (
             <Body muted>
               It joins the {macs.length === 1 ? 'Mac' : 'Macs'} this phone
-              already knows; switch between them in the Mac tab.
+              already knows; switch between them in the More tab.
             </Body>
           )}
           <Body muted>Name this phone</Body>

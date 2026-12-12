@@ -72,6 +72,10 @@ export function useOverseer(): OverseerView {
     }
   }, []);
 
+  const ready = status.kind === 'ready';
+  const readyRef = useRef(ready);
+  readyRef.current = ready;
+
   const refresh = useCallback(async () => {
     if (client === null) return;
     try {
@@ -80,7 +84,9 @@ export function useOverseer(): OverseerView {
       else take((await client.currentOverseer()).conversation);
       setError(null);
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      // A dropped link is the connection banner's to explain (src/live.ts).
+      if (readyRef.current)
+        setError(err instanceof Error ? err.message : String(err));
     } finally {
       setLoaded(true);
     }
@@ -88,9 +94,9 @@ export function useOverseer(): OverseerView {
   const refreshRef = useRef(refresh);
   refreshRef.current = refresh;
 
-  const ready = status.kind === 'ready';
   useEffect(() => {
     if (ready) void refresh();
+    else setError(null);
   }, [ready, refresh]);
 
   useEffect(

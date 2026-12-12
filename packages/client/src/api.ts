@@ -3860,7 +3860,13 @@ export function connectEvents(
     clearTimeout(timer);
     connect();
   };
-  const win = typeof window === 'undefined' ? null : window;
+  // React Native has a `window` without event listeners, so the check is for
+  // the method, not the object. There the backoff alone brings it back.
+  const win =
+    typeof window !== 'undefined' &&
+    typeof window.addEventListener === 'function'
+      ? window
+      : null;
   win?.addEventListener('online', onOnline);
 
   report('connecting');

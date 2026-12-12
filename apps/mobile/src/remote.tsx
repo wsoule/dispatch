@@ -1,20 +1,14 @@
 import {
   type ApiClient,
   connectEvents,
-  createApiClient,
   type ServerEvent,
 } from '@dispatch/client';
 import {
-  fromBase64Url,
   type PairingOffer,
-  publicKeyOf,
-  type RelaySocket,
-  RemoteConnection,
+  type RemoteConnection,
   type RemoteStatus,
   toBase64Url,
 } from '@dispatch/remote';
-import { getRandomBytes } from 'expo-crypto';
-import * as SecureStore from 'expo-secure-store';
 import {
   createContext,
   type ReactNode,
@@ -25,14 +19,23 @@ import {
   useRef,
   useState,
 } from 'react';
+import { AppState } from 'react-native';
 
+import { refusalText, type SettledStatus } from './connection';
+import {
+  clientFor,
+  connectionFor,
+  DAEMON,
+  newPhoneSecret,
+  readMacs,
+  writeMacs,
+} from './link';
 import {
   activeMac,
   addMac,
   EMPTY,
   type MacList,
   type Paired,
-  parseMacList,
   removeMac,
   selectMac,
 } from './macs';
@@ -40,13 +43,7 @@ import {
 // The one link to the paired Mac. Every request and the event stream go
 // through a RemoteConnection: end-to-end encrypted, through the relay, with
 // no token on the phone. What is kept is this phone's X25519 key and the
-// daemon's, in the keychain, readable only on this device while unlocked.
-
-// Every paired Mac's keys and which one is in use (src/macs.ts). Builds
-// that knew one Mac wrote it under v1; parseMacList still reads that.
-const STORE_KEY = 'dispatch.pairing.v1';
-/** Requests name the daemon by path only; the tunnel ignores the origin. */
-const DAEMON = 'dispatch-remote://daemon';
+// daemon's, in the keychain, on this device only (src/link.ts).
 
 interface RemoteValue {
   /** False until the keychain has been read. */
@@ -56,6 +53,9 @@ interface RemoteValue {
   /** Every Mac this phone is paired with, the one in use among them. */
   macs: Paired[];
   status: RemoteStatus;
+  /** The last status that was not `connecting`, so a retry in flight does
+   *  not change what the app says (src/connection.ts). */
+  settled: SettledStatus | null;
   client: ApiClient | null;
   /** Every ServerEvent the daemon sends while connected. */
   subscribe(listener: (event: ServerEvent) => void): () => void;
@@ -71,41 +71,17 @@ interface RemoteValue {
 
 const RemoteContext = createContext<RemoteValue | null>(null);
 
-const random = (length: number) => getRandomBytes(length);
-const socket = (url: string) => new WebSocket(url) as unknown as RelaySocket;
-
-async function readMacs(): Promise<MacList> {
-  return parseMacList(await SecureStore.getItemAsync(STORE_KEY));
-}
-
-function writeMacs(list: MacList): Promise<void> {
-  if (list.macs.length === 0) return SecureStore.deleteItemAsync(STORE_KEY);
-  return SecureStore.setItemAsync(STORE_KEY, JSON.stringify(list), {
-    keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY,
-  });
-}
-
-function connectionFor(
-  paired: Paired,
-  pairing?: { offerId: string; code: Uint8Array; name: string }
-): RemoteConnection {
-  const secretKey = fromBase64Url(paired.phoneSecret);
-  return new RemoteConnection({
-    relay: paired.relay,
-    daemonId: paired.daemonId,
-    daemonKey: fromBase64Url(paired.daemonKey),
-    phone: { secretKey, publicKey: publicKeyOf(secretKey) },
-    ...(pairing === undefined ? {} : { pairing }),
-    createWebSocket: socket,
-    random,
-  });
-}
-
 export function RemoteProvider({ children }: { children: ReactNode }) {
   const [loaded, setLoaded] = useState(false);
   const [list, setList] = useState<MacList>(EMPTY);
   const paired = activeMac(list);
-  const [status, setStatus] = useState<RemoteStatus>({ kind: 'stopped' });
+  const [status, setStatusState] = useState<RemoteStatus>({ kind: 'stopped' });
+  const [settled, setSettled] = useState<SettledStatus | null>(null);
+  // Every status change goes through here so `settled` follows it.
+  const setStatus = useCallback((next: RemoteStatus) => {
+    setStatusState(next);
+    if (next.kind !== 'connecting') setSettled(next);
+  }, []);
   const [connection, setConnection] = useState<RemoteConnection | null>(null);
   const listeners = useRef(new Set<(event: ServerEvent) => void>());
   // The latest list for callbacks that must not change identity.
@@ -114,6 +90,9 @@ export function RemoteProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     void readMacs().then((stored) => {
+      // Rewrites the keys under today's keychain setting (src/link.ts), so a
+      // phone paired by an earlier build can check in the background too.
+      if (stored.macs.length > 0) void writeMacs(stored);
       setList(stored);
       const mac = activeMac(stored);
       if (mac !== null) setConnection(connectionFor(mac));
@@ -134,20 +113,23 @@ export function RemoteProvider({ children }: { children: ReactNode }) {
         for (const listener of listeners.current) listener(event);
       },
     });
+    // iOS suspends the socket while the app is in the background, and the
+    // backoff may be up to 30s long by the time it comes back. Coming to the
+    // front retries at once, so the screen is live by the time it is read.
+    const appState = AppState.addEventListener('change', (state) => {
+      if (state === 'active' && connection.current().kind !== 'ready')
+        connection.retryNow();
+    });
     return () => {
+      appState.remove();
       stopEvents();
       offStatus();
       connection.stop();
     };
-  }, [connection]);
+  }, [connection, setStatus]);
 
   const client = useMemo(
-    () =>
-      connection === null
-        ? null
-        : createApiClient(DAEMON, undefined, {
-            fetch: connection.fetch as typeof fetch,
-          }),
+    () => (connection === null ? null : clientFor(connection)),
     [connection]
   );
 
@@ -165,12 +147,10 @@ export function RemoteProvider({ children }: { children: ReactNode }) {
         daemonId: offer.daemonId,
         daemonKey: toBase64Url(offer.daemonKey),
         daemonName: offer.name,
-        phoneSecret: toBase64Url(random(32)),
+        phoneSecret: toBase64Url(newPhoneSecret()),
       };
       const trial = connectionFor(next, {
-        offerId: offer.offerId,
-        code: offer.code,
-        name: deviceName,
+        pairing: { offerId: offer.offerId, code: offer.code, name: deviceName },
       });
       await new Promise<void>((resolve, reject) => {
         const timer = setTimeout(() => {
@@ -208,29 +188,35 @@ export function RemoteProvider({ children }: { children: ReactNode }) {
     []
   );
 
-  const switchTo = useCallback(async (daemonId: string) => {
-    const updated = selectMac(listRef.current, daemonId);
-    const mac = activeMac(updated);
-    if (mac === null || updated.active === listRef.current.active) return;
-    await writeMacs(updated);
-    setList(updated);
-    setStatus({ kind: 'stopped' });
-    setConnection(connectionFor(mac));
-  }, []);
-
-  const forget = useCallback(async (daemonId?: string) => {
-    const current = listRef.current;
-    const id = daemonId ?? current.active;
-    if (id === null) return;
-    const updated = removeMac(current, id);
-    await writeMacs(updated);
-    setList(updated);
-    if (updated.active !== current.active) {
+  const switchTo = useCallback(
+    async (daemonId: string) => {
+      const updated = selectMac(listRef.current, daemonId);
       const mac = activeMac(updated);
+      if (mac === null || updated.active === listRef.current.active) return;
+      await writeMacs(updated);
+      setList(updated);
       setStatus({ kind: 'stopped' });
-      setConnection(mac === null ? null : connectionFor(mac));
-    }
-  }, []);
+      setConnection(connectionFor(mac));
+    },
+    [setStatus]
+  );
+
+  const forget = useCallback(
+    async (daemonId?: string) => {
+      const current = listRef.current;
+      const id = daemonId ?? current.active;
+      if (id === null) return;
+      const updated = removeMac(current, id);
+      await writeMacs(updated);
+      setList(updated);
+      if (updated.active !== current.active) {
+        const mac = activeMac(updated);
+        setStatus({ kind: 'stopped' });
+        setConnection(mac === null ? null : connectionFor(mac));
+      }
+    },
+    [setStatus]
+  );
 
   const retry = useCallback(() => connection?.retryNow(), [connection]);
 
@@ -240,6 +226,7 @@ export function RemoteProvider({ children }: { children: ReactNode }) {
       paired,
       macs: list.macs,
       status,
+      settled,
       client,
       subscribe,
       pair,
@@ -252,6 +239,7 @@ export function RemoteProvider({ children }: { children: ReactNode }) {
       paired,
       list.macs,
       status,
+      settled,
       client,
       subscribe,
       pair,
@@ -269,35 +257,4 @@ export function useRemote(): RemoteValue {
   const value = useContext(RemoteContext);
   if (value === null) throw new Error('useRemote outside RemoteProvider');
   return value;
-}
-
-function refusalText(reason: string): string {
-  switch (reason) {
-    case 'pairing-expired':
-      return 'That code has expired or was already used. Show a new one in Settings › Devices on your Mac.';
-    case 'unknown-device':
-      return 'Your Mac no longer knows this phone. Pair it again.';
-    case 'wrong-daemon':
-      return 'That code is for a different Mac.';
-    default:
-      return 'Your Mac refused the connection.';
-  }
-}
-
-/** One line for the connection, as a person reads it. */
-export function statusText(status: RemoteStatus): string {
-  switch (status.kind) {
-    case 'ready':
-      return `Connected to ${status.name}`;
-    case 'connecting':
-      return 'Connecting…';
-    case 'offline':
-      return 'Your Mac is offline';
-    case 'refused':
-      return refusalText(status.reason);
-    case 'error':
-      return `Not connected: ${status.message}`;
-    case 'stopped':
-      return 'Not connected';
-  }
 }

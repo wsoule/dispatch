@@ -1,6 +1,12 @@
 import { describe, expect, test } from 'bun:test';
 
-import { draftFromParams, taskFromText } from '../src/tasks';
+import {
+  authorName,
+  draftFromParams,
+  taskFromText,
+  taskStatus,
+  visibleTasks,
+} from '../src/tasks';
 
 describe('a task from typed text', () => {
   test('takes the first line as the title and the rest as the description', () => {
@@ -81,5 +87,80 @@ describe('the New task form from a link', () => {
 
   test('keeps what a link may fill in to a readable draft', () => {
     expect(draftFromParams({ text: 'x'.repeat(10_000) }).length).toBe(4000);
+  });
+});
+
+type Item = Parameters<typeof visibleTasks>[0][number];
+
+function item(over: Partial<Item['meta']>): Item {
+  return {
+    meta: {
+      id: 't-1',
+      title: 'A task',
+      status: 'ready',
+      kind: 'task',
+      parent: null,
+      milestone: null,
+      blockedBy: [],
+      labels: [],
+      priority: 'none',
+      assignee: 'none',
+      created: '2026-11-01T00:00:00.000Z',
+      updated: '2026-11-01T00:00:00.000Z',
+      external: null,
+      selfReview: false,
+      writes: [],
+      ...over,
+    } as Item['meta'],
+  };
+}
+
+describe('browsing tasks', () => {
+  const tasks = [
+    item({ id: 't-1', title: 'Draft idea', status: 'draft' }),
+    item({ id: 't-2', title: 'Fix login', status: 'review', labels: ['auth'] }),
+    item({ id: 't-3', title: 'Old work', status: 'landed' }),
+    item({
+      id: 't-4',
+      title: 'Newer ready',
+      status: 'ready',
+      updated: '2026-11-05T00:00:00.000Z',
+    }),
+    item({ id: 't-5', title: 'Older ready', status: 'ready' }),
+    item({ id: 'm-1', title: 'Milestone', status: 'ready', kind: 'milestone' }),
+  ];
+  const ids = (list: Item[]) => list.map((t) => t.meta.id);
+
+  test('shows open work in board order, newest first, without containers', () => {
+    expect(ids(visibleTasks(tasks, 'open', ''))).toEqual([
+      't-2',
+      't-4',
+      't-5',
+      't-1',
+    ]);
+  });
+
+  test('keeps landed and dropped work under Done', () => {
+    expect(ids(visibleTasks(tasks, 'done', ''))).toEqual(['t-3']);
+    expect(visibleTasks(tasks, 'all', '')).toHaveLength(5);
+  });
+
+  test('matches every word of a search against title, id and labels', () => {
+    expect(ids(visibleTasks(tasks, 'all', 'AUTH fix'))).toEqual(['t-2']);
+    expect(ids(visibleTasks(tasks, 'all', 't-3'))).toEqual(['t-3']);
+    expect(visibleTasks(tasks, 'all', 'nothing like it')).toEqual([]);
+  });
+
+  test('reads a status as a chip, and a made-up one as written', () => {
+    expect(taskStatus('review')).toEqual({ label: 'Review', tone: 'green' });
+    expect(taskStatus('blocked-on-legal')).toEqual({
+      label: 'Blocked-on-legal',
+      tone: 'gray',
+    });
+  });
+
+  test('names a comment author without passing an agent off as a person', () => {
+    expect(authorName('human:wyat')).toBe('wyat');
+    expect(authorName('agent:wyat/claude')).toBe('Agent wyat/claude');
   });
 });

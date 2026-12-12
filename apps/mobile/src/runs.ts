@@ -20,6 +20,7 @@ export function stateText(run: RunMeta): string {
     case 'provisioning':
       return 'Starting';
     case 'running':
+      if (run.stopRequestedAt !== undefined) return 'Stopping…';
       return run.lastStep?.text ?? 'Working';
     case 'awaiting-approval':
       return 'Waiting for you';
@@ -59,7 +60,10 @@ export function runStatus(run: RunMeta): RunStatus {
     case 'provisioning':
       return { label: 'Starting', tone: 'blue' };
     case 'running':
-      return { label: 'Live', tone: 'blue' };
+      return {
+        label: run.stopRequestedAt === undefined ? 'Live' : 'Stopping',
+        tone: 'blue',
+      };
     case 'awaiting-approval':
       return { label: 'Needs you', tone: 'amber' };
     case 'finished':
@@ -81,4 +85,85 @@ export function runStatus(run: RunMeta): RunStatus {
     case 'interrupted-dirty':
       return { label: 'Interrupted', tone: 'amber' };
   }
+}
+
+/** Something a person can do to a run from its screen. */
+type RunActionId =
+  | 'stop'
+  | 'cancel'
+  | 'merge'
+  | 'pr'
+  | 'send-back'
+  | 'discard'
+  | 'archive'
+  | 'unarchive';
+
+export interface RunAction {
+  id: RunActionId;
+  label: string;
+  tone: 'primary' | 'plain' | 'danger';
+  /** Asked before it happens, with this title; null for an undoable act. */
+  confirm: string | null;
+}
+
+/**
+ * The run screen's buttons for where a run stands, in the order shown. A
+ * live run can be stopped (the agent wraps up and commits, so the work stays
+ * reviewable) or cancelled outright; once a stop was asked for, only Cancel
+ * is left. A finished run waiting on review can be merged, sent as a PR,
+ * sent back with a note, or discarded. Any run that is over can be archived
+ * out of the Runs list, and brought back.
+ */
+export function runActions(run: RunMeta): RunAction[] {
+  if (isLive(run)) {
+    return [
+      ...(run.stopRequestedAt === undefined
+        ? [
+            {
+              id: 'stop' as const,
+              label: 'Stop',
+              tone: 'plain' as const,
+              confirm:
+                'Stop this run? The agent finishes its step and commits.',
+            },
+          ]
+        : []),
+      {
+        id: 'cancel',
+        label: 'Cancel run',
+        tone: 'danger',
+        confirm: 'Cancel this run? Its work so far is thrown away.',
+      },
+    ];
+  }
+  const actions: RunAction[] = [];
+  if (awaitsReview(run)) {
+    actions.push(
+      {
+        id: 'merge',
+        label: 'Merge',
+        tone: 'primary',
+        confirm: 'Queue this run to merge?',
+      },
+      {
+        id: 'pr',
+        label: 'Open PR',
+        tone: 'plain',
+        confirm: 'Push the branch and open a pull request?',
+      },
+      { id: 'send-back', label: 'Send back', tone: 'plain', confirm: null },
+      {
+        id: 'discard',
+        label: 'Discard',
+        tone: 'danger',
+        confirm: 'Discard this run’s work?',
+      }
+    );
+  }
+  actions.push(
+    run.archivedAt === undefined
+      ? { id: 'archive', label: 'Archive', tone: 'plain', confirm: null }
+      : { id: 'unarchive', label: 'Unarchive', tone: 'plain', confirm: null }
+  );
+  return actions;
 }

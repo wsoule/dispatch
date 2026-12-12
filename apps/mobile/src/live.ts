@@ -27,6 +27,9 @@ export function useLive<T>(
   const loadRef = useRef(load);
   loadRef.current = load;
   const pending = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const ready = status.kind === 'ready';
+  const readyRef = useRef(ready);
+  readyRef.current = ready;
 
   const refresh = useCallback(async () => {
     if (client === null) return;
@@ -35,15 +38,19 @@ export function useLive<T>(
       setData(await loadRef.current(client));
       setError(null);
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      // A request that fails because the link dropped is not this screen's
+      // error: the connection banner already says what happened, and the
+      // last data stays on screen until the Mac is back.
+      if (readyRef.current)
+        setError(err instanceof Error ? err.message : String(err));
     } finally {
       setLoading(false);
     }
   }, [client]);
 
-  const ready = status.kind === 'ready';
   useEffect(() => {
     if (ready) void refresh();
+    else setError(null);
   }, [ready, refresh, key]);
 
   const eventKey = events.join(',');
